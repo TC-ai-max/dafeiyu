@@ -41,6 +41,11 @@ jobs:
           fi
           grep -rn "minSdk" android/app/ || true
 
+      - name: Set Chinese app name
+        run: |
+          sed -i 's/android:label="dafeiyu"/android:label="大肥鱼"/' android/app/src/main/AndroidManifest.xml
+          grep -n "android:label" android/app/src/main/AndroidManifest.xml || true
+
       - name: Install dependencies
         run: flutter pub get
 

@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
+import '../data/profile_store.dart';
 import '../data/settings_store.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -262,12 +265,15 @@ class _SettingsPageState extends State<SettingsPage> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
+          _sectionTitle(theme, '头像和名字'),
+          const _PersonRow(),
+          const SizedBox(height: 20),
           _sectionTitle(theme, '接口'),
           TextField(
             controller: _apiKeyCtrl,
             obscureText: _obscure,
             decoration: InputDecoration(
-              labelText: 'API Key',
+              labelText: '密钥',
               hintText: 'sk-...',
               suffixIcon: IconButton(
                 icon: Icon(
@@ -394,4 +400,147 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
       );
+}
+
+class _PersonRow extends StatelessWidget {
+  const _PersonRow();
+
+  @override
+  Widget build(BuildContext context) {
+    final store = ProfileStore.instance;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: _PersonCard(
+              forMe: true,
+              name: store.profile.myName,
+              avatarPath: store.profile.myAvatar,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: _PersonCard(
+              forMe: false,
+              name: store.profile.aiName,
+              avatarPath: store.profile.aiAvatar,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PersonCard extends StatefulWidget {
+  const _PersonCard({
+    required this.forMe,
+    required this.name,
+    required this.avatarPath,
+  });
+
+  final bool forMe;
+  final String name;
+  final String avatarPath;
+
+  @override
+  State<_PersonCard> createState() => _PersonCardState();
+}
+
+class _PersonCardState extends State<_PersonCard> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.name);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pick() async {
+    final ok = await ProfileStore.instance.pickAvatar(forMe: widget.forMe);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('没选到图片')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final hasAvatar =
+        widget.avatarPath.isNotEmpty && File(widget.avatarPath).existsSync();
+
+    return Column(
+      children: [
+        GestureDetector(
+          onTap: _pick,
+          onLongPress: () =>
+              ProfileStore.instance.clearAvatar(forMe: widget.forMe),
+          child: Stack(
+            alignment: Alignment.bottomRight,
+            children: [
+              CircleAvatar(
+                radius: 34,
+                backgroundColor: theme.colorScheme.primaryContainer,
+                backgroundImage:
+                    hasAvatar ? FileImage(File(widget.avatarPath)) : null,
+                child: hasAvatar
+                    ? null
+                    : Icon(
+                        widget.forMe
+                            ? Icons.person_outline
+                            : Icons.sentiment_satisfied_alt,
+                        size: 30,
+                      ),
+              ),
+              Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surface,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: theme.dividerColor),
+                ),
+                child: Icon(
+                  Icons.photo_camera_outlined,
+                  size: 14,
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _ctrl,
+          textAlign: TextAlign.center,
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: widget.forMe ? '我的名字' : '它的名字',
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+          ),
+          onChanged: (v) => ProfileStore.instance.setNames(
+            myName: widget.forMe ? v : null,
+            aiName: widget.forMe ? null : v,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          widget.forMe ? '点一下换头像' : '点一下换它头像',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+  }
 }

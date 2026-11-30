@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
+import '../data/profile_store.dart';
 import '../data/settings_store.dart';
 import 'settings_page.dart';
 
@@ -21,39 +24,54 @@ class _ChatPageState extends State<ChatPage> {
     super.dispose();
   }
 
+  Future<void> _openSettings() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const SettingsPage()),
+    );
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 16,
-        title: Row(
-          children: [
-            CircleAvatar(
-              radius: 15,
-              backgroundColor: scheme.primaryContainer,
-              child: Text(
-                '鱼',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: scheme.onPrimaryContainer,
+        title: ListenableBuilder(
+          listenable: ProfileStore.instance,
+          builder: (context, _) {
+            final store = ProfileStore.instance;
+            final avatar = store.profile.aiAvatar;
+            final hasAvatar = avatar.isNotEmpty && File(avatar).existsSync();
+            return Row(
+              children: [
+                CircleAvatar(
+                  radius: 15,
+                  backgroundColor: scheme.primaryContainer,
+                  backgroundImage: hasAvatar ? FileImage(File(avatar)) : null,
+                  child: hasAvatar
+                      ? null
+                      : Text(
+                          store.aiName.isEmpty
+                              ? '鱼'
+                              : store.aiName.substring(0, 1),
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: scheme.onPrimaryContainer,
+                          ),
+                        ),
                 ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            const Text('大肥鱼', style: TextStyle(fontSize: 17)),
-          ],
+                const SizedBox(width: 10),
+                Text(store.aiName, style: const TextStyle(fontSize: 17)),
+              ],
+            );
+          },
         ),
         actions: [
           IconButton(
             tooltip: '设置',
             icon: const Icon(Icons.settings_outlined),
-            onPressed: () async {
-              await Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const SettingsPage()),
-              );
-              if (mounted) setState(() {});
-            },
+            onPressed: _openSettings,
           ),
         ],
       ),
@@ -78,8 +96,8 @@ class _ChatPageState extends State<ChatPage> {
                   minLines: 1,
                   maxLines: 5,
                   textInputAction: TextInputAction.newline,
-                  decoration: const InputDecoration(
-                    hintText: '跟大肥鱼说点什么…',
+                  decoration: InputDecoration(
+                    hintText: '跟${ProfileStore.instance.aiName}说点什么…',
                   ),
                 ),
               ),
@@ -87,7 +105,7 @@ class _ChatPageState extends State<ChatPage> {
               IconButton.filled(
                 onPressed: () {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('第③步才接通，先别急')),
+                    const SnackBar(content: Text('聊天还没接通，下一步做')),
                   );
                 },
                 icon: const Icon(Icons.arrow_upward),
@@ -109,23 +127,18 @@ class _ChatPageState extends State<ChatPage> {
             Icon(Icons.key_outlined, size: 44, color: scheme.outline),
             const SizedBox(height: 16),
             const Text(
-              '还没填 API Key',
+              '还没填密钥',
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 8),
             Text(
-              '填入 Base URL、API Key 和模型名，就能开始聊了。',
+              '去设置里填好密钥，挑一个模型，就可以聊了。',
               textAlign: TextAlign.center,
               style: TextStyle(color: scheme.outline, height: 1.5),
             ),
             const SizedBox(height: 20),
             FilledButton(
-              onPressed: () async {
-                await Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const SettingsPage()),
-                );
-                if (mounted) setState(() {});
-              },
+              onPressed: _openSettings,
               child: const Text('去设置'),
             ),
           ],
@@ -142,7 +155,7 @@ class _ChatPageState extends State<ChatPage> {
           Icon(Icons.forum_outlined, size: 40, color: scheme.outline),
           const SizedBox(height: 12),
           Text(
-            '配置好了，聊天功能在第③步接通',
+            '设置好了，聊天功能下一步接通',
             style: TextStyle(color: scheme.outline),
           ),
         ],

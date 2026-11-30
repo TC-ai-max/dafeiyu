@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'core/app_theme.dart';
+import 'data/profile_store.dart';
 import 'data/settings_store.dart';
 import 'pages/chat_page.dart';
 
@@ -22,9 +23,13 @@ class _DaFeiYuAppState extends State<DaFeiYuApp> {
   @override
   void initState() {
     super.initState();
-    SettingsStore.instance.load().then((_) {
-      if (mounted) setState(() => _ready = true);
-    });
+    _boot();
+  }
+
+  Future<void> _boot() async {
+    await SettingsStore.instance.load();
+    await ProfileStore.instance.load();
+    if (mounted) setState(() => _ready = true);
   }
 
   @override
@@ -35,6 +40,7 @@ class _DaFeiYuAppState extends State<DaFeiYuApp> {
       theme: buildLightTheme(),
       darkTheme: buildDarkTheme(),
       themeMode: ThemeMode.system,
+      locale: const Locale('zh', 'CN'),
       home: _ready
           ? const ChatPage()
           : const Scaffold(body: Center(child: CircularProgressIndicator())),
