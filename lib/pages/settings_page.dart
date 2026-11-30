@@ -10,61 +10,35 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late final TextEditingController _baseUrlCtrl;
+  late AppSettings _draft;
   late final TextEditingController _apiKeyCtrl;
-  late final TextEditingController _modelCtrl;
   late final TextEditingController _promptCtrl;
 
-  double _temperature = 0.8;
-  int _contextLimit = 20;
-  bool _obscureKey = true;
+  bool _obscure = true;
   bool _saving = false;
-
-  static const _presets = <String, String>{
-    'DeepSeek': 'https://api.deepseek.com/v1',
-    'Kimi (Moonshot)': 'https://api.moonshot.cn/v1',
-    '智谱 GLM': 'https://open.bigmodel.cn/api/paas/v4',
-    'OpenAI': 'https://api.openai.com/v1',
-  };
-
-  static const _modelPresets = <String>[
-    'deepseek-chat',
-    'deepseek-reasoner',
-    'moonshot-v1-8k',
-    'glm-4-flash',
-    'gpt-4o-mini',
-  ];
 
   @override
   void initState() {
     super.initState();
-    final s = SettingsStore.instance.settings;
-    _baseUrlCtrl = TextEditingController(text: s.baseUrl);
-    _apiKeyCtrl = TextEditingController(text: s.apiKey);
-    _modelCtrl = TextEditingController(text: s.model);
-    _promptCtrl = TextEditingController(text: s.systemPrompt);
-    _temperature = s.temperature;
-    _contextLimit = s.contextLimit;
+    _draft = SettingsStore.instance.settings;
+    _apiKeyCtrl = TextEditingController(text: _draft.apiKey);
+    _promptCtrl = TextEditingController(text: _draft.systemPrompt);
   }
 
   @override
   void dispose() {
-    _baseUrlCtrl.dispose();
     _apiKeyCtrl.dispose();
-    _modelCtrl.dispose();
     _promptCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
     setState(() => _saving = true);
-    final next = SettingsStore.instance.settings.copyWith(
-      baseUrl: _baseUrlCtrl.text,
-      apiKey: _apiKeyCtrl.text,
-      model: _modelCtrl.text,
+    final next = _draft.copyWith(
+      apiKey: _apiKeyCtrl.text.trim(),
       systemPrompt: _promptCtrl.text,
-      temperature: _temperature,
-      contextLimit: _contextLimit,
+      temperature: _draft.temperature,
+      contextLimit: _draft.contextLimit,
     );
     await SettingsStore.instance.save(next);
     if (!mounted) return;
@@ -72,140 +46,318 @@ class _SettingsPageState extends State<SettingsPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('已保存')),
     );
+    Navigator.of(context).pop();
   }
 
-  void _applyPreset(String label, String url) {
-    setState(() => _baseUrlCtrl.text = url);
+  Future<void> _pickModel() async {
+    final picked = await showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 4, 20, 8),
+                child: Text('选择模型', style: TextStyle(fontSize: 16)),
+              ),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: _draft.models.length,
+                  itemBuilder: (context, i) {
+                    final m = _draft.models[i];
+                    final selected = i == _draft.currentModel;
+                    return ListTile(
+                      leading: Icon(
+                        selected
+                            ? Icons.radio_button_checked
+                            : Icons.radio_button_unchecked,
+                        size: 20,
+                      ),
+                      title: Text(m.label.isEmpty ? m.modelId : m.label),
+                      subtitle: Text(
+                        m.modelId,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.edit_outlined, size: 20),
+                            tooltip: '编辑',
+                            onPressed: () async {
+                              final edited = await _showModelEditor(
+                                initial: m,
+                                title: '编辑模型',
+                              );
+                              if (edited == null) return;
+                              setSheetState(() {
+                                final list = [..._draft.models];
+                                list[i] = edited;
+                                _draft = _draft.copyWith(models: list);
+                              });
+                              setState(() {});
+                            },
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.delete_outline, size: 20),
+                            tooltip: '删除',
+                            onPressed: _draft.models.length <= 1
+                                ? null
+                                : () {
+                                    setSheetState(() {
+                                      final list = [..._draft.models]
+                                        ..removeAt(i);
+                                      var cur = _draft.currentModel;
+                                      if (cur >= list.length) {
+                                        cur = list.length - 1;
+                                      }
+                                      if (cur < 0) cur = 0;
+                                      _draft = _draft.copyWith(
+                                        models: list,
+                                        currentModel: cur,
+                                      );
+                                    });
+                                    setState(() {});
+                                  },
+                          ),
+                        ],
+                      ),
+                      onTap: () {
+                        setState(() {
+                          _draft = _draft.copyWith(currentModel: i);
+                        });
+                        Navigator.of(sheetContext).pop(i);
+                      },
+                    );
+                  },
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.add),
+                title: const Text('添加模型'),
+                onTap: () async {
+                  final created = await _showModelEditor(
+                    initial: ModelEntry(
+                      label: '',
+                      modelId: '',
+                      baseUrl: _draft.selected.baseUrl,
+                    ),
+                    title: '添加模型',
+                  );
+                  if (created == null) return;
+                  setSheetState(() {
+                    final list = [..._draft.models, created];
+                    _draft = _draft.copyWith(
+                      models: list,
+                      currentModel: list.length - 1,
+                    );
+                  });
+                  setState(() {});
+                },
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked != null) setState(() {});
+  }
+
+  Future<ModelEntry?> _showModelEditor({
+    required ModelEntry initial,
+    required String title,
+  }) async {
+    final labelCtrl = TextEditingController(text: initial.label);
+    final idCtrl = TextEditingController(text: initial.modelId);
+    final urlCtrl = TextEditingController(text: initial.baseUrl);
+    final result = await showDialog<ModelEntry>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: labelCtrl,
+                decoration: const InputDecoration(
+                  labelText: '显示名称',
+                  hintText: '随便起，比如 大肥鱼默认',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: idCtrl,
+                decoration: const InputDecoration(
+                  labelText: '模型 ID',
+                  hintText: 'deepseek-v4.1-flash',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: urlCtrl,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(
+                  labelText: '接口地址',
+                  hintText: 'https://api.deepseek.com/v1',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final entry = ModelEntry(
+                label: labelCtrl.text.trim(),
+                modelId: idCtrl.text.trim(),
+                baseUrl: urlCtrl.text.trim(),
+              );
+              if (!entry.isValid) {
+                ScaffoldMessenger.of(dialogContext).showSnackBar(
+                  const SnackBar(content: Text('模型 ID 和接口地址不能空')),
+                );
+                return;
+              }
+              Navigator.of(dialogContext).pop(
+                entry.label.isEmpty ? entry.copyWith(label: entry.modelId) : entry,
+              );
+            },
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    labelCtrl.dispose();
+    idCtrl.dispose();
+    urlCtrl.dispose();
+    return result;
   }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final current = _draft.selected;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('设置'),
         actions: [
           TextButton(
             onPressed: _saving ? null : _save,
-            child: _saving
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Text('保存'),
+            child: Text(_saving ? '保存中…' : '保存'),
           ),
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
-          _sectionTitle('接口', scheme),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _baseUrlCtrl,
-            decoration: const InputDecoration(
-              labelText: 'Base URL',
-              hintText: 'https://api.deepseek.com/v1',
-            ),
-            keyboardType: TextInputType.url,
-            autocorrect: false,
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 0,
-            children: _presets.entries
-                .map(
-                  (e) => ActionChip(
-                    label: Text(e.key, style: const TextStyle(fontSize: 12)),
-                    onPressed: () => _applyPreset(e.key, e.value),
-                  ),
-                )
-                .toList(),
-          ),
-          const SizedBox(height: 16),
+          _sectionTitle(theme, '接口'),
           TextField(
             controller: _apiKeyCtrl,
-            obscureText: _obscureKey,
-            autocorrect: false,
-            enableSuggestions: false,
+            obscureText: _obscure,
             decoration: InputDecoration(
               labelText: 'API Key',
               hintText: 'sk-...',
               suffixIcon: IconButton(
                 icon: Icon(
-                  _obscureKey ? Icons.visibility_off : Icons.visibility,
+                  _obscure ? Icons.visibility_off_outlined : Icons.visibility_outlined,
                 ),
-                onPressed: () => setState(() => _obscureKey = !_obscureKey),
+                onPressed: () => setState(() => _obscure = !_obscure),
               ),
             ),
           ),
-          const SizedBox(height: 16),
-          TextField(
-            controller: _modelCtrl,
-            decoration: const InputDecoration(
-              labelText: '模型',
-              hintText: 'deepseek-chat',
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              _sectionTitle(theme, '模型'),
+              const Spacer(),
+              TextButton.icon(
+                onPressed: _pickModel,
+                icon: const Icon(Icons.tune, size: 18),
+                label: const Text('管理'),
+              ),
+            ],
+          ),
+          Card(
+            margin: EdgeInsets.zero,
+            child: ListTile(
+              title: Text(current.label.isEmpty ? current.modelId : current.label),
+              subtitle: Text(
+                '${current.modelId}\n${current.baseUrl}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              isThreeLine: true,
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _pickModel,
             ),
-            autocorrect: false,
           ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            children: _modelPresets
-                .map(
-                  (m) => ActionChip(
-                    label: Text(m, style: const TextStyle(fontSize: 12)),
-                    onPressed: () => setState(() => _modelCtrl.text = m),
-                  ),
-                )
-                .toList(),
-          ),
-          const Divider(height: 32),
-          _sectionTitle('生成参数', scheme),
-          const SizedBox(height: 4),
+          const SizedBox(height: 20),
+          _sectionTitle(theme, '对话'),
           Row(
             children: [
               const Text('温度'),
               Expanded(
                 child: Slider(
-                  value: _temperature,
+                  value: _draft.temperature,
                   min: 0,
                   max: 2,
                   divisions: 20,
-                  label: _temperature.toStringAsFixed(1),
-                  onChanged: (v) => setState(() => _temperature = v),
+                  label: _draft.temperature.toStringAsFixed(1),
+                  onChanged: (v) =>
+                      setState(() => _draft = _draft.copyWith(temperature: v)),
                 ),
               ),
-              Text(_temperature.toStringAsFixed(1)),
+              Text(
+                _draft.temperature.toStringAsFixed(1),
+                style: theme.textTheme.bodyMedium,
+              ),
             ],
           ),
+          Text('越高越发散，聊天建议 0.7 – 0.9',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              )),
+          const SizedBox(height: 12),
           Row(
             children: [
-              const Text('上下文'),
+              const Text('记住最近'),
               Expanded(
                 child: Slider(
-                  value: _contextLimit.toDouble(),
+                  value: _draft.contextLimit.toDouble(),
                   min: 4,
                   max: 60,
                   divisions: 28,
-                  label: '$_contextLimit 条',
-                  onChanged: (v) =>
-                      setState(() => _contextLimit = v.round()),
+                  label: '${_draft.contextLimit}',
+                  onChanged: (v) => setState(() =>
+                      _draft = _draft.copyWith(contextLimit: v.round())),
                 ),
               ),
-              Text('$_contextLimit 条'),
+              Text('${_draft.contextLimit} 条',
+                  style: theme.textTheme.bodyMedium),
             ],
           ),
-          const Divider(height: 32),
+          const SizedBox(height: 20),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              _sectionTitle('人设 System Prompt', scheme),
+              _sectionTitle(theme, '人设'),
+              const Spacer(),
               TextButton(
-                onPressed: () =>
-                    setState(() => _promptCtrl.text = kDefaultSystemPrompt),
+                onPressed: () {
+                  _promptCtrl.text = kDefaultSystemPrompt;
+                  setState(() {});
+                },
                 child: const Text('恢复默认'),
               ),
             ],
@@ -215,40 +367,31 @@ class _SettingsPageState extends State<SettingsPage> {
             minLines: 8,
             maxLines: 16,
             decoration: const InputDecoration(
-              hintText: '描述她的名字、性格、说话风格和边界',
+              hintText: '告诉大肥鱼它是谁、该怎么说话',
               alignLabelWithHint: true,
             ),
           ),
           const SizedBox(height: 24),
           FilledButton(
             onPressed: _saving ? null : _save,
-            child: const Padding(
-              padding: EdgeInsets.symmetric(vertical: 12),
-              child: Text('保存设置'),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Text(_saving ? '保存中…' : '保存设置'),
             ),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            'API Key 存在系统密钥库，不会写进聊天数据库。',
-            style: TextStyle(fontSize: 12, color: scheme.outline),
-            textAlign: TextAlign.center,
           ),
         ],
       ),
     );
   }
 
-  Widget _sectionTitle(String text, ColorScheme scheme) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.w600,
-          color: scheme.primary,
+  Widget _sectionTitle(ThemeData theme, String text) => Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Text(
+          text,
+          style: theme.textTheme.titleSmall?.copyWith(
+            color: theme.colorScheme.primary,
+            fontWeight: FontWeight.w600,
+          ),
         ),
-      ),
-    );
-  }
+      );
 }
