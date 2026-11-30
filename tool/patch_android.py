@@ -52,6 +52,13 @@ def patch_groovy(path):
 def patch_manifest(path):
     s = open(path).read()
     s = s.replace('android:label="dafeiyu"', 'android:label="大肥鱼"')
+    # flutter create 的主 manifest 不带联网权限，release 包会连不上网
+    if "android.permission.INTERNET" not in s:
+        s = s.replace(
+            "<application",
+            '<uses-permission android:name="android.permission.INTERNET" />\n    <application',
+            1,
+        )
     open(path, "w").write(s)
     print("patched", path)
 
