@@ -1,7 +1,7 @@
 name: dafeiyu
 description: 大肥鱼 —— 专属 AI 聊天客户端
 publish_to: 'none'
-version: 0.2.0+2
+version: 0.3.0+3
 
 environment:
   sdk: '>=3.5.0 <4.0.0'
@@ -14,6 +14,8 @@ dependencies:
   image_picker: ^1.1.2
   path_provider: ^2.1.4
   path: ^1.9.0
+  dio: ^5.7.0
+  sqflite: ^2.3.3+1
 
 dev_dependencies:
   flutter_test:

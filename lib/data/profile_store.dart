@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -40,6 +41,22 @@ class ProfileStore extends ChangeNotifier {
 
   String get aiName =>
       _profile.aiName.trim().isEmpty ? '大肥鱼' : _profile.aiName.trim();
+
+  /// 头像图片；没设置或文件不在就返回 null。
+  ImageProvider<Object>? get myAvatarImage => _load(_profile.myAvatar);
+
+  ImageProvider<Object>? get aiAvatarImage => _load(_profile.aiAvatar);
+
+  bool get hasMyAvatar => myAvatarImage != null;
+
+  bool get hasAiAvatar => aiAvatarImage != null;
+
+  static ImageProvider<Object>? _load(String path) {
+    if (path.isEmpty) return null;
+    final file = File(path);
+    if (!file.existsSync()) return null;
+    return FileImage(file);
+  }
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();

@@ -1,13 +1,13 @@
-import 'dart:io';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../data/chat_repository.dart';
 import '../data/profile_store.dart';
 import '../data/settings_store.dart';
+import '../services/llm_client.dart';
 import 'settings_page.dart';
 
-/// 第 ① 步：只有一个能跑的外壳。
-/// 第 ② 步会接入 drift 数据库、消息气泡与真实发送。
 class ChatPage extends StatefulWidget {
   const ChatPage({super.key});
 
@@ -16,56 +16,289 @@ class ChatPage extends StatefulWidget {
 }
 
 class _ChatPageState extends State<ChatPage> {
-  final TextEditingController _inputCtrl = TextEditingController();
+  final ChatRepository _repo = ChatRepository();
+  final TextEditingController _input = TextEditingController();
+  final ScrollController _scroll = ScrollController();
+  final SettingsStore _settings = SettingsStore.instance;
+  final ProfileStore _profile = ProfileStore.instance;
+
+  List<Conversation> _conversations = <Conversation>[];
+  int? _conversationId;
+  List<ChatMessage> _messages = <ChatMessage>[];
+
+  bool _sending = false;
+  String _streaming = '';
+  int? _streamingId;
+  StreamSubscription<String>? _subscription;
+
+  @override
+  void initState() {
+    super.initState();
+    _boot();
+  }
 
   @override
   void dispose() {
-    _inputCtrl.dispose();
+    _subscription?.cancel();
+    _input.dispose();
+    _scroll.dispose();
     super.dispose();
+  }
+
+  Future<void> _boot() async {
+    final list = await _repo.conversations();
+    if (!mounted) return;
+    if (list.isEmpty) {
+      final id = await _repo.createConversation('新的对话');
+      final again = await _repo.conversations();
+      if (!mounted) return;
+      setState(() {
+        _conversations = again;
+        _conversationId = id;
+      });
+      await _loadMessages(id);
+    } else {
+      setState(() {
+        _conversations = list;
+        _conversationId = list.first.id;
+      });
+      await _loadMessages(list.first.id);
+    }
+  }
+
+  Future<void> _loadMessages(int convId) async {
+    final msgs = await _repo.messages(convId);
+    if (!mounted) return;
+    setState(() => _messages = msgs);
+    _scrollToBottom();
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      _scroll.animateTo(
+        _scroll.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+      );
+    });
+  }
+
+  Future<void> _newConversation() async {
+    final id = await _repo.createConversation('新的对话');
+    final list = await _repo.conversations();
+    if (!mounted) return;
+    setState(() {
+      _conversations = list;
+      _conversationId = id;
+      _messages = <ChatMessage>[];
+      _streaming = '';
+      _streamingId = null;
+    });
+    Navigator.of(context).pop();
+  }
+
+  Future<void> _openConversation(int id) async {
+    setState(() {
+      _conversationId = id;
+      _streaming = '';
+      _streamingId = null;
+    });
+    Navigator.of(context).pop();
+    await _loadMessages(id);
+  }
+
+  Future<void> _deleteConversation(int id) async {
+    await _repo.deleteConversation(id);
+    final list = await _repo.conversations();
+    if (!mounted) return;
+    setState(() => _conversations = list);
+    if (_conversationId == id) {
+      if (list.isEmpty) {
+        final newId = await _repo.createConversation('新的对话');
+        final again = await _repo.conversations();
+        if (!mounted) return;
+        setState(() {
+          _conversations = again;
+          _conversationId = newId;
+          _messages = <ChatMessage>[];
+        });
+      } else {
+        setState(() {
+          _conversationId = list.first.id;
+          _messages = <ChatMessage>[];
+        });
+        await _loadMessages(list.first.id);
+      }
+    }
+  }
+
+  void _stop() {
+    _subscription?.cancel();
+    _subscription = null;
+    _finishStreaming(interrupted: true);
+  }
+
+  Future<void> _finishStreaming({bool interrupted = false}) async {
+    final id = _streamingId;
+    final text = _streaming;
+    if (id == null) return;
+    final finalText = interrupted ? '$text\n（已停止）' : text;
+    await _repo.updateMessage(id, finalText);
+    final convId = _conversationId;
+    if (convId != null) {
+      await _repo.touchConversation(convId);
+      final list = await _repo.conversations();
+      final msgs = await _repo.messages(convId);
+      if (!mounted) return;
+      setState(() {
+        _conversations = list;
+        _messages = msgs;
+        _streaming = '';
+        _streamingId = null;
+        _sending = false;
+      });
+    } else if (mounted) {
+      setState(() {
+        _streaming = '';
+        _streamingId = null;
+        _sending = false;
+      });
+    }
+    _scrollToBottom();
+  }
+
+  Future<void> _send() async {
+    final text = _input.text.trim();
+    final convId = _conversationId;
+    if (text.isEmpty || _sending || convId == null) return;
+
+    final cfg = _settings.settings;
+    if (!cfg.isConfigured) {
+      _toast('还没有填密钥，先去设置里填一下');
+      return;
+    }
+
+    _input.clear();
+    setState(() {
+      _sending = true;
+      _streaming = '';
+    });
+
+    await _repo.addMessage(convId, 'user', text);
+    final aiId = await _repo.addMessage(convId, 'assistant', '');
+    if (!mounted) return;
+
+    final history = <Map<String, String>>[];
+    if (cfg.systemPrompt.trim().isNotEmpty) {
+      history.add({'role': 'system', 'content': cfg.systemPrompt.trim()});
+    }
+    for (final m in _messages) {
+      if (m.text.trim().isEmpty) continue;
+      history.add({'role': m.role, 'content': m.text});
+    }
+    history.add({'role': 'user', 'content': text});
+
+    final preview = ChatMessage(
+      id: aiId,
+      convId: convId,
+      role: 'assistant',
+      text: '',
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    setState(() {
+      _messages = <ChatMessage>[..._messages, preview];
+      _streamingId = aiId;
+    });
+    _scrollToBottom();
+
+    try {
+      final stream = await LlmClient.streamChat(
+        baseUrl: cfg.baseUrl,
+        apiKey: cfg.apiKey,
+        model: cfg.model,
+        messages: history,
+        temperature: cfg.temperature,
+      );
+      final buffer = StringBuffer();
+      _subscription = stream.listen(
+        (chunk) {
+          buffer.write(chunk);
+          if (!mounted) return;
+          setState(() => _streaming = buffer.toString());
+          _scrollToBottom();
+        },
+        onError: (Object error) {
+          if (!mounted) return;
+          _streaming = '出错了：$error';
+          setState(() {});
+          _finishStreaming();
+        },
+        onDone: () {
+          if (!mounted) return;
+          _finishStreaming();
+        },
+        cancelOnError: true,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _streaming = '连不上服务器：$error';
+      });
+      await _finishStreaming();
+    }
+  }
+
+  void _toast(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _openSettings() async {
     await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const SettingsPage()),
+      MaterialPageRoute<void>(builder: (_) => const SettingsPage()),
     );
     if (mounted) setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: 16,
-        title: ListenableBuilder(
-          listenable: ProfileStore.instance,
-          builder: (context, _) {
-            final store = ProfileStore.instance;
-            final avatar = store.profile.aiAvatar;
-            final hasAvatar = avatar.isNotEmpty && File(avatar).existsSync();
-            return Row(
-              children: [
-                CircleAvatar(
-                  radius: 15,
-                  backgroundColor: scheme.primaryContainer,
-                  backgroundImage: hasAvatar ? FileImage(File(avatar)) : null,
-                  child: hasAvatar
-                      ? null
-                      : Text(
-                          store.aiName.isEmpty
-                              ? '鱼'
-                              : store.aiName.substring(0, 1),
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: scheme.onPrimaryContainer,
-                          ),
-                        ),
-                ),
-                const SizedBox(width: 10),
-                Text(store.aiName, style: const TextStyle(fontSize: 17)),
-              ],
-            );
-          },
+        titleSpacing: 4,
+        title: Row(
+          children: [
+            CircleAvatar(
+              radius: 18,
+              backgroundColor: theme.colorScheme.primaryContainer,
+              backgroundImage: _profile.aiAvatarImage,
+              child: _profile.aiAvatarImage == null
+                  ? Text(
+                      _profile.aiName.isEmpty
+                          ? '鱼'
+                          : _profile.aiName.substring(0, 1),
+                      style: const TextStyle(fontSize: 16),
+                    )
+                  : null,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _profile.aiName.isEmpty ? '大肥鱼' : _profile.aiName,
+                    style: const TextStyle(fontSize: 16),
+                  ),
+                  const Text(
+                    '大肥鱼',
+                    style: TextStyle(fontSize: 11, color: Colors.grey),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
         actions: [
           IconButton(
@@ -75,90 +308,238 @@ class _ChatPageState extends State<ChatPage> {
           ),
         ],
       ),
-      body: ListenableBuilder(
-        listenable: SettingsStore.instance,
-        builder: (context, _) {
-          final configured = SettingsStore.instance.settings.isConfigured;
-          if (!configured) return _buildNotConfigured(scheme);
-          return _buildPlaceholder(scheme);
-        },
-      ),
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
+      drawer: Drawer(
+        child: SafeArea(
+          child: Column(
             children: [
-              Expanded(
-                child: TextField(
-                  controller: _inputCtrl,
-                  minLines: 1,
-                  maxLines: 5,
-                  textInputAction: TextInputAction.newline,
-                  decoration: InputDecoration(
-                    hintText: '跟${ProfileStore.instance.aiName}说点什么…',
-                  ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                child: FilledButton.icon(
+                  onPressed: _newConversation,
+                  icon: const Icon(Icons.add),
+                  label: const Text('新的对话'),
                 ),
               ),
-              const SizedBox(width: 8),
-              IconButton.filled(
-                onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('聊天还没接通，下一步做')),
-                  );
-                },
-                icon: const Icon(Icons.arrow_upward),
+              const Divider(height: 1),
+              Expanded(
+                child: _conversations.isEmpty
+                    ? const Center(child: Text('还没有对话'))
+                    : ListView.builder(
+                        itemCount: _conversations.length,
+                        itemBuilder: (context, index) {
+                          final c = _conversations[index];
+                          final selected = c.id == _conversationId;
+                          return ListTile(
+                            selected: selected,
+                            leading: const Icon(Icons.chat_bubble_outline,
+                                size: 20),
+                            title: Text(
+                              c.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.delete_outline, size: 20),
+                              onPressed: () => _deleteConversation(c.id),
+                            ),
+                            onTap: () => _openConversation(c.id),
+                          );
+                        },
+                      ),
               ),
             ],
           ),
         ),
       ),
+      body: Column(
+        children: [
+          Expanded(child: _buildMessages(theme)),
+          _buildInput(theme),
+        ],
+      ),
     );
   }
 
-  Widget _buildNotConfigured(ColorScheme scheme) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+  Widget _buildMessages(ThemeData theme) {
+    if (_messages.isEmpty && !_sending) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.water,
+                  size: 64, color: theme.colorScheme.primary.withOpacity(0.4)),
+              const SizedBox(height: 16),
+              Text(
+                _profile.aiName.isEmpty ? '大肥鱼' : _profile.aiName,
+                style: theme.textTheme.titleMedium,
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                '想聊什么，直接说',
+                style: TextStyle(color: Colors.grey),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final items = <Widget>[];
+    for (final m in _messages) {
+      final isStreamingBubble =
+          _sending && m.id == _streamingId && _streaming.isNotEmpty;
+      final text = isStreamingBubble ? _streaming : m.text;
+      if (text.isEmpty) continue;
+      items.add(_Bubble(
+        isMine: m.role == 'user',
+        text: text,
+        avatar: m.role == 'user' ? _profile.myAvatarImage : _profile.aiAvatarImage,
+        fallback: m.role == 'user'
+            ? (_profile.myName.isEmpty ? '我' : _profile.myName.substring(0, 1))
+            : (_profile.aiName.isEmpty ? '鱼' : _profile.aiName.substring(0, 1)),
+        trailingCursor: isStreamingBubble,
+      ));
+    }
+
+    if (_sending && _streaming.isEmpty) {
+      items.add(const Padding(
+        padding: EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+        child: Row(
           children: [
-            Icon(Icons.key_outlined, size: 44, color: scheme.outline),
-            const SizedBox(height: 16),
-            const Text(
-              '还没填密钥',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
             ),
-            const SizedBox(height: 8),
-            Text(
-              '去设置里填好密钥，挑一个模型，就可以聊了。',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: scheme.outline, height: 1.5),
+            SizedBox(width: 10),
+            Text('正在想…', style: TextStyle(color: Colors.grey)),
+          ],
+        ),
+      ));
+    }
+
+    return ListView.builder(
+      controller: _scroll,
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      itemCount: items.length,
+      itemBuilder: (context, index) => items[index],
+    );
+  }
+
+  Widget _buildInput(ThemeData theme) {
+    return SafeArea(
+      top: false,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surface,
+          border: Border(
+            top: BorderSide(color: theme.dividerColor.withOpacity(0.4)),
+          ),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _input,
+                minLines: 1,
+                maxLines: 5,
+                textInputAction: TextInputAction.newline,
+                decoration: InputDecoration(
+                  hintText: '跟大肥鱼说点什么…',
+                  filled: true,
+                  fillColor: theme.colorScheme.surfaceContainerHighest,
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(20),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
             ),
-            const SizedBox(height: 20),
-            FilledButton(
-              onPressed: _openSettings,
-              child: const Text('去设置'),
-            ),
+            const SizedBox(width: 8),
+            _sending
+                ? IconButton.filled(
+                    tooltip: '停止',
+                    onPressed: _stop,
+                    icon: const Icon(Icons.stop),
+                  )
+                : IconButton.filled(
+                    tooltip: '发送',
+                    onPressed: _send,
+                    icon: const Icon(Icons.arrow_upward),
+                  ),
           ],
         ),
       ),
     );
   }
+}
 
-  Widget _buildPlaceholder(ColorScheme scheme) {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.forum_outlined, size: 40, color: scheme.outline),
-          const SizedBox(height: 12),
-          Text(
-            '设置好了，聊天功能下一步接通',
-            style: TextStyle(color: scheme.outline),
+class _Bubble extends StatelessWidget {
+  const _Bubble({
+    required this.isMine,
+    required this.text,
+    required this.avatar,
+    required this.fallback,
+    required this.trailingCursor,
+  });
+
+  final bool isMine;
+  final String text;
+  final ImageProvider<Object>? avatar;
+  final String fallback;
+  final bool trailingCursor;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final bubbleColor =
+        isMine ? theme.colorScheme.primary : theme.colorScheme.surfaceContainerHighest;
+    final textColor =
+        isMine ? theme.colorScheme.onPrimary : theme.colorScheme.onSurface;
+
+    final bubble = Flexible(
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: bubbleColor,
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(16),
+            topRight: const Radius.circular(16),
+            bottomLeft: Radius.circular(isMine ? 16 : 4),
+            bottomRight: Radius.circular(isMine ? 4 : 16),
           ),
-        ],
+        ),
+        child: Text(
+          trailingCursor ? '$text▍' : text,
+          style: TextStyle(color: textColor, fontSize: 15, height: 1.45),
+        ),
+      ),
+    );
+
+    final avatarWidget = CircleAvatar(
+      radius: 16,
+      backgroundColor: theme.colorScheme.secondaryContainer,
+      backgroundImage: avatar,
+      child: avatar == null
+          ? Text(fallback, style: const TextStyle(fontSize: 13))
+          : null,
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: isMine ? MainAxisAlignment.end : MainAxisAlignment.start,
+        children: isMine
+            ? [bubble, const SizedBox(width: 8), avatarWidget]
+            : [avatarWidget, const SizedBox(width: 8), bubble],
       ),
     );
   }
